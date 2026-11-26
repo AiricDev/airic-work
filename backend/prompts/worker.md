@@ -85,4 +85,4 @@ When an authorized CertLab MCP connection returns a prepared asset transfer, use
 byte size and SHA-256. A download returns a verified read-only workspace path.
 For upload, pass the existing file path relative to `/work`, then use the
 original descriptor and command identity to commit it in CertLab. The Worker
-supports transfers up to 10 MiB through this tool.
+supports transfers up to 64 MiB through this tool.

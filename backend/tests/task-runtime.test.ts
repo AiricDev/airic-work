@@ -342,3 +342,142 @@ it('runs a Task and resumes its persisted Session after a UserDecision', async (
         await rm(directory, { recursive: true, force: true });
     }
 });
+
+it('retries transient Worker failures with exponential backoff, wakes on new input, and evicts idle runtimes', async () => {
+    const base: TaskCreationRecord = {
+        taskId: 'task-1', actor: 'operator', acceptedAt: '2026-11-09T00:00:00Z',
+        creation: { instruction: 'Review', om: { source: 'repo', revision: 'v1', entry: 'om.md' } },
+    };
+    const records: TaskCreationRecord[] = [base];
+    let now = 1_000;
+    let shouldFail = true;
+    let runs = 0;
+    const errors: string[] = [];
+    const closed: string[] = [];
+    const pendingByTask = new Map<string, boolean>([['task-1', true]]);
+    const dispatcher = new TaskDispatcher(
+        () => records,
+        async record => ({
+            async settleCancellation() {},
+            async needsRun() { return pendingByTask.get(record.taskId) ?? false; },
+            async run() {
+                runs += 1;
+                if (shouldFail) throw new Error('transient model error');
+                pendingByTask.set(record.taskId, false);
+            },
+            async close() { closed.push(record.taskId); },
+        }),
+        taskId => errors.push(taskId),
+        { now: () => now, maxIdleRuntimes: 2 },
+    );
+    try {
+        await dispatcher.pump();
+        expect(runs).toBe(1);
+        expect(errors).toEqual(['task-1']);
+        expect(dispatcher.blocked('task-1')).toBe(true);
+
+        // Before 2000ms backoff expires, pump does not hammer run()
+        now += 1_000;
+        await dispatcher.pump();
+        expect(runs).toBe(1);
+
+        // After 2000ms backoff expires, pump retries and backs off 5000ms on second failure
+        now += 1_000;
+        await dispatcher.pump();
+        expect(runs).toBe(2);
+        expect(errors).toEqual(['task-1']);
+        expect(dispatcher.blocked('task-1')).toBe(true);
+
+        // Wake clears backoff immediately even before 5000ms elapses
+        shouldFail = false;
+        dispatcher.wake('task-1');
+        expect(dispatcher.blocked('task-1')).toBe(false);
+        await dispatcher.pump();
+        expect(runs).toBe(3);
+        expect(dispatcher.blocked('task-1')).toBe(false);
+
+        // Open more idle tasks than maxIdleRuntimes (2) and verify LRU eviction closes excess runtimes
+        records.push({ ...base, taskId: 'task-2' }, { ...base, taskId: 'task-3' });
+        await dispatcher.withRuntime(records[1], async () => {});
+        await dispatcher.withRuntime(records[2], async () => {});
+        expect(dispatcher.cachedRuntimeCount()).toBeLessThanOrEqual(2);
+        expect(closed).toContain('task-1');
+    } finally {
+        await dispatcher.close();
+    }
+});
+
+it('enforces control grants on steering and cancel endpoints', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'airic-task-grant-'));
+    const { methods } = harness().d;
+    methods.pinRevision = async ({ source, entry }) => ({
+        source, root: entry, sha: 'a'.repeat(40), runtimeVersion: 'test', skillVersion: 'test',
+    });
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const db = openSqliteDatabase(join(directory, 'registry.sqlite'));
+    const taskDirectory = join(directory, 'tasks');
+    const tasks = new TaskCreationUseCases(
+        new SqliteTaskRegistry(db), new SqliteTaskInitializer(taskDirectory),
+        () => 'guarded-task', () => '2026-11-09T00:00:00Z',
+    );
+    const skillPath = join(directory, 'worker-skill.md');
+    await writeFile(skillPath, 'Pinned worker skill');
+    const bearerToken = 'task-test-token-with-at-least-32-characters';
+    const dispatcher = new TaskDispatcher(
+        () => tasks.list(),
+        record => openTaskRuntime(taskDirectory, record, methods, { models, model: { provider: 'faux', modelId: 'faux-1' }, skillPath }),
+        () => {},
+    );
+    const contract = taskContract();
+    const server = createTaskServer(tasks, bearerToken, dispatcher, undefined, undefined, undefined, {
+        source: 'local', revision: 'a'.repeat(40), entry: 'om.md',
+    });
+    const grantHeaders = (taskId: string, action: TaskAction) => ({
+        authorization: `Bearer ${bearerToken}`,
+        'x-airic-actor-id': 'owner',
+        'x-airic-task-id': taskId,
+        'x-airic-task-action': action,
+    });
+    try {
+        const created = await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks',
+            headers: { authorization: `Bearer ${bearerToken}`, 'x-airic-actor-id': 'owner', 'idempotency-key': 'create-guarded' },
+            payload: { instruction: 'Check grants' },
+        });
+        expect(created.statusCode).toBe(201);
+
+        // Wrong action ('read') or wrong taskId must 404 on steering and cancel
+        expect((await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks/guarded-task/steering',
+            headers: { ...grantHeaders('guarded-task', 'read'), 'idempotency-key': 'bad-steer-1' },
+            payload: { text: 'steer' },
+        })).statusCode).toBe(404);
+        expect((await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks/guarded-task/steering',
+            headers: { ...grantHeaders('other-task', 'control'), 'idempotency-key': 'bad-steer-2' },
+            payload: { text: 'steer' },
+        })).statusCode).toBe(404);
+        expect((await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks/guarded-task/cancel',
+            headers: grantHeaders('guarded-task', 'read'),
+        })).statusCode).toBe(404);
+
+        // Matching 'control' grant succeeds
+        expect((await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks/guarded-task/steering',
+            headers: { ...grantHeaders('guarded-task', 'control'), 'idempotency-key': 'ok-steer' },
+            payload: { text: 'steer allowed' },
+        })).statusCode).toBe(201);
+        expect((await contract.inject(server, {
+            method: 'POST', url: '/api/v1/tasks/guarded-task/cancel',
+            headers: grantHeaders('guarded-task', 'control'),
+        })).statusCode).toBe(200);
+    } finally {
+        await server.close();
+        await dispatcher.close();
+        db.close();
+        await rm(directory, { recursive: true, force: true });
+    }
+});

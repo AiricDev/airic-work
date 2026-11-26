@@ -271,5 +271,19 @@ it('transfers prepared files on the Task connection with bounded, verified bytes
     await expect(gateway.transferFile(scope, connection, { ...descriptor, path: 'https://outside.invalid/file' })).rejects.toMatchObject({ code: 'invalid' });
     await expect(gateway.transferFile(scope, connection, descriptor, Buffer.from('wrong'))).rejects.toMatchObject({ code: 'invalid' });
     await expect(gateway.transferFile(scope, connection, { ...descriptor, size: bytes.length - 1 })).rejects.toMatchObject({ code: 'blocked' });
-    expect(methods).toEqual(['GET', 'PUT', 'GET']);
+    await expect(gateway.transferFile(scope, connection, { ...descriptor, size: 64 * 1024 * 1024 + 1 })).rejects.toMatchObject({ code: 'invalid' });
+    const over10MiB = Buffer.alloc(10 * 1024 * 1024 + 16, 0x61);
+    const largeDesc = { path, size: over10MiB.length, sha256: createHash('sha256').update(over10MiB).digest('hex') };
+    fixture.handler = (req, res) => {
+        methods.push(req.method!);
+        let count = 0;
+        req.on('data', chunk => { count += chunk.length; });
+        req.on('end', () => {
+            expect(count).toBe(over10MiB.length);
+            res.statusCode = 204;
+            res.end();
+        });
+    };
+    await gateway.transferFile(scope, connection, largeDesc, over10MiB);
+    expect(methods).toEqual(['GET', 'PUT', 'GET', 'PUT']);
 });

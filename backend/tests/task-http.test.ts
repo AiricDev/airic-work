@@ -58,6 +58,9 @@ it('authenticates task creation and returns the original receipt on retry', asyn
             credentials.observe(taskId, 'business', lease.revision, status);
             const failed = await contract.inject(server, { url: created.headers.location as string, headers: request.headers });
             expect(failed.json().connections).toMatchObject([{ id: 'business', status, issue: { code } }]);
+            const listed = await contract.inject(server, { url: '/api/v1/tasks', headers: request.headers });
+            expect(listed.statusCode).toBe(200);
+            expect(listed.json().items[0].connections).toMatchObject([{ id: 'business', status, issue: { code } }]);
             expect(failed.body).not.toContain('secret-initial');
             expect(failed.body).not.toContain('example.invalid');
         }
@@ -78,7 +81,7 @@ it('authenticates task creation and returns the original receipt on retry', asyn
             payload: { type: 'signed_endpoint', endpoint: 'https://outside.invalid/mcp' },
         })).statusCode).toBe(403);
         expect(detail.json()).toMatchObject({ taskId: created.json().taskId, requestedOm: firstOm, phase: 'queued' });
-        contract.expectCoverage({ only: ['createTask', 'getTask', 'replaceConnectionCredential', 'getOmStatus'] });
+        contract.expectCoverage({ only: ['createTask', 'listTasks', 'getTask', 'replaceConnectionCredential', 'getOmStatus'] });
     } finally {
         await server.close();
         db.close();

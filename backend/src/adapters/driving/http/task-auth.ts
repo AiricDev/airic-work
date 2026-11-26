@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { requireRule } from '../../../domain/model';
 
-export type TaskAction = "read" | "answer" | "notify" | "credential";
+export type TaskAction = "read" | "control" | "answer" | "notify" | "credential";
 
 export interface TaskActor {
     actor: string;
@@ -12,7 +12,7 @@ export interface TaskActor {
 const actorId = z.string().regex(/^[!-~]{1,200}$/);
 const taskGrant = z.strictObject({
     taskId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
-    action: z.enum(['read', 'answer', 'notify', 'credential']),
+    action: z.enum(['read', 'control', 'answer', 'notify', 'credential']),
 });
 const requestIdentity = z.strictObject({
     actor: actorId.default("operator"),

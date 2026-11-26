@@ -185,6 +185,7 @@ export function createTaskServer(
             const record = access(actorOf(request), taskId, 'credential');
             requireRule(record.connectionIds?.includes(connectionId), 'not-found');
             credentials.replace(taskId, connectionId, key.parse(request.headers['idempotency-key']), replacementAuth.parse(request.body));
+            dispatcher?.wake(taskId);
             return reply.code(204).send();
         });
     }
@@ -212,11 +213,7 @@ export function createTaskServer(
             value => value.system === ref.system && value.kind === ref.kind && value.id === ref.id,
         ));
     }
-    async function projectTask(record: TaskCreationRecord) {
-        const runtime = await dispatcher?.runtime(record).catch(error => {
-            if (!dispatcher.blocked(record.taskId)) throw error;
-            return undefined;
-        });
+    async function projectTaskWithRuntime(record: TaskCreationRecord, runtime?: Awaited<ReturnType<TaskDispatcher['runtime']>>) {
         const execution = runtime && await runtime.app.query.queryExecution(runtime.ownerId, runtime.executionId);
         const requests = runtime ? await runtime.app.query.queryRequests(runtime.ownerId, runtime.executionId) : [];
         const pending = requests.filter(item => item.status === 'pending').length;
@@ -259,6 +256,15 @@ export function createTaskServer(
             }),
         };
     }
+    async function projectTask(record: TaskCreationRecord) {
+        if (!dispatcher) return projectTaskWithRuntime(record);
+        try {
+            return await dispatcher.withRuntime(record, runtime => projectTaskWithRuntime(record, runtime));
+        } catch (error) {
+            if (!dispatcher.blocked(record.taskId)) throw error;
+            return projectTaskWithRuntime(record);
+        }
+    }
     server.get('/api/v1/tasks/:taskId', request => projectTask(
         access(actorOf(request), params.parse(request.params).taskId, 'read'),
     ));
@@ -266,8 +272,11 @@ export function createTaskServer(
         const page = paginate(filteredTasks(actorOf(request), listQuery.parse(request.query)), paging.parse(request.query));
         const items = await Promise.all(page.items.map(async record => {
             const detail = await projectTask(record);
-            const { taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount } = detail;
-            return { taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount };
+            const { taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount, pinnedOm, connections } = detail;
+            return {
+                taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount, connections,
+                ...(pinnedOm ? { pinnedOm } : {}),
+            };
         }));
         return { ...page, items };
     });
@@ -296,26 +305,29 @@ export function createTaskServer(
         server.get('/api/v1/tasks/:taskId/session', async request => {
             const query = paging.parse(request.query);
             const record = access(actorOf(request), params.parse(request.params).taskId, 'read');
-            const runtime = await dispatcher.runtime(record);
-            const { sessionId, events } = await runtime.trace();
-            return {
-                taskId: record.taskId, sessionId,
-                ...paginate(events, query),
-                limitations: ['This view projects public messages, continuation entries, and MCP call metadata. Tool payloads are omitted.'],
-            };
+            return dispatcher.withRuntime(record, async runtime => {
+                const { sessionId, events } = await runtime.trace();
+                return {
+                    taskId: record.taskId, sessionId,
+                    ...paginate(events, query),
+                    limitations: ['This view projects public messages, continuation entries, and MCP call metadata. Tool payloads are omitted.'],
+                };
+            });
         });
         server.get('/api/v1/tasks/:taskId/inputs', async request => {
             const query = paging.extend({ inputId: text.optional() }).parse(request.query);
             const record = access(actorOf(request), params.parse(request.params).taskId, 'read');
-            const runtime = await dispatcher.runtime(record);
-            const items = (await inputProjection(record, runtime)).filter(input => !query.inputId || input.inputId === query.inputId);
-            return paginate(items, query);
+            return dispatcher.withRuntime(record, async runtime => {
+                const items = (await inputProjection(record, runtime)).filter(input => !query.inputId || input.inputId === query.inputId);
+                return paginate(items, query);
+            });
         });
         server.post('/api/v1/tasks/:taskId/cancel', async request => {
-            const record = tasks.get(params.parse(request.params).taskId);
-            const { app, ownerId, executionId } = await dispatcher.runtime(record);
-            const execution = await app.execution.acceptCancellation(ownerId, executionId);
-            const stop = stopReceipt(record.taskId, execution);
+            const record = access(actorOf(request), params.parse(request.params).taskId, 'control');
+            const stop = await dispatcher.withRuntime(record, async ({ app, ownerId, executionId }) => {
+                const execution = await app.execution.acceptCancellation(ownerId, executionId);
+                return stopReceipt(record.taskId, execution);
+            });
             requireRule(stop, 'blocked', 'stop timestamp unavailable');
             void dispatcher.settleCancellation(record).catch(() => {
                 request.log.warn({ taskId: record.taskId, code: 'task_stop_pending' });
@@ -334,26 +346,32 @@ export function createTaskServer(
             const eventKey = key.parse(request.headers['idempotency-key']);
             requireRule(eventKey === update.eventId, 'invalid');
             const record = access(actor, params.parse(request.params).taskId, 'notify');
-            const runtime = await dispatcher.runtime(record);
-            const saved = await runtime.submitSteering(`notify:${eventKey}`, '', [], references, update);
-            const input = (await runtime.app.query.queryInputs(runtime.ownerId, runtime.executionId))
-                .find(item => item.kind === 'steering' && item.sourceId === saved.id);
+            const { input, saved } = await dispatcher.withRuntime(record, async runtime => {
+                const savedInput = await runtime.submitSteering(`notify:${eventKey}`, '', [], references, update);
+                const found = (await runtime.app.query.queryInputs(runtime.ownerId, runtime.executionId))
+                    .find(item => item.kind === 'steering' && item.sourceId === savedInput.id);
+                return { input: found, saved: savedInput };
+            });
             requireRule(input, 'blocked');
+            dispatcher.wake(record.taskId);
             return reply.code(201).send({ inputId: input.id, taskId: record.taskId, savedAt: saved.at });
         });
         server.post('/api/v1/tasks/:taskId/steering', async (request, reply) => {
-            const record = tasks.get(params.parse(request.params).taskId);
+            const record = access(actorOf(request), params.parse(request.params).taskId, 'control');
             const { text: message, materials: attachments } = z.strictObject({
                 text: text.optional(), materials: materials.optional(),
             }).refine(value => Boolean(value.text || value.materials?.length)).parse(request.body);
             const { files, references } = splitMaterials(attachments);
             const commandKey = key.parse(request.headers['idempotency-key']);
             requireRule(!commandKey.startsWith('notify:'), 'invalid');
-            const { app, ownerId, executionId, submitSteering } = await dispatcher.runtime(record);
-            const saved = await submitSteering(commandKey, message ?? '', files, references);
-            const input = (await app.query.queryInputs(ownerId, executionId))
-                .find(item => item.kind === 'steering' && item.sourceId === saved.id);
+            const { input, saved } = await dispatcher.withRuntime(record, async ({ app, ownerId, executionId, submitSteering }) => {
+                const savedInput = await submitSteering(commandKey, message ?? '', files, references);
+                const found = (await app.query.queryInputs(ownerId, executionId))
+                    .find(item => item.kind === 'steering' && item.sourceId === savedInput.id);
+                return { input: found, saved: savedInput };
+            });
             requireRule(input, 'blocked');
+            dispatcher.wake(record.taskId);
             return reply.code(201).send({ inputId: input.id, taskId: record.taskId, savedAt: saved.at });
         });
         const decisionParams = z.object({ requestId: text });
@@ -367,24 +385,33 @@ export function createTaskServer(
             materials: materials.optional(),
         }).refine(value => Boolean(value.text || value.optionId || value.intent) && !(value.supplements && value.corrects));
         const decisionList = listQuery.extend({ status: z.enum(['pending', 'answered']).optional() });
-        async function locate(actor: TaskActor, requestId: string, action: TaskAction = 'read') {
+        async function withLocatedDecision<T>(
+            actor: TaskActor,
+            requestId: string,
+            action: TaskAction,
+            work: (found: { record: TaskCreationRecord; runtime: Awaited<ReturnType<TaskDispatcher['runtime']>>; decision: DecisionRequest }) => Promise<T>,
+        ): Promise<T> {
             for (const record of visibleTasks(actor, action)) {
-                const runtime = await dispatcher!.runtime(record);
-                const { app, ownerId, executionId } = runtime;
-                const decision = (await app.query.queryRequests(ownerId, executionId)).find(item => item.id === requestId);
-                if (decision) return { record, runtime, decision };
+                const outcome = await dispatcher!.withRuntime(record, async runtime => {
+                    const { app, ownerId, executionId } = runtime;
+                    const decision = (await app.query.queryRequests(ownerId, executionId)).find(item => item.id === requestId);
+                    if (!decision) return undefined;
+                    return { found: true as const, value: await work({ record, runtime, decision }) };
+                });
+                if (outcome?.found) return outcome.value;
             }
             throw new RuleError('not-found');
         }
         server.get('/api/v1/decision-requests', async request => {
             const query = decisionList.parse(request.query);
-            const items = [];
+            const items: ReturnType<typeof summary>[] = [];
             for (const record of filteredTasks(actorOf(request), query)) {
-                const { app, ownerId, executionId } = await dispatcher.runtime(record);
-                const execution = await app.query.queryExecution(ownerId, executionId);
-                if (query.status !== 'answered' && ['stopping', 'stopped'].includes(execution.phase)) continue;
-                const requests = await app.query.queryRequests(ownerId, executionId);
-                items.push(...requests.filter(item => item.status === (query.status ?? 'pending')).map(item => summary(record, item)));
+                await dispatcher.withRuntime(record, async ({ app, ownerId, executionId }) => {
+                    const execution = await app.query.queryExecution(ownerId, executionId);
+                    if (query.status !== 'answered' && ['stopping', 'stopped'].includes(execution.phase)) return;
+                    const requests = await app.query.queryRequests(ownerId, executionId);
+                    items.push(...requests.filter(item => item.status === (query.status ?? 'pending')).map(item => summary(record, item)));
+                });
             }
             items.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.requestId.localeCompare(left.requestId));
             return paginate(items, query);
@@ -398,63 +425,65 @@ export function createTaskServer(
                 context: decisionContext(decision, decision.contexts.at(-1)!, scope),
             };
         }
-        server.get('/api/v1/decision-requests/:requestId', async request => {
-            const { record, runtime, decision } = await locate(actorOf(request), decisionParams.parse(request.params).requestId);
-            return projectDecision(record, runtime, decision);
-        });
+        server.get('/api/v1/decision-requests/:requestId', async request =>
+            withLocatedDecision(actorOf(request), decisionParams.parse(request.params).requestId, 'read',
+                ({ record, runtime, decision }) => projectDecision(record, runtime, decision)),
+        );
         server.get('/api/v1/decision-requests/:requestId/episode', async request => {
             const query = paging.parse(request.query);
-            const { record, runtime, decision } = await locate(actorOf(request), decisionParams.parse(request.params).requestId);
-            const { app, ownerId } = runtime;
-            const [detail, scope, episode, inputs, trace] = await Promise.all([
-                projectDecision(record, runtime, decision), runtime.decisionScope(decision.id),
-                app.query.queryEpisode(ownerId, decision.id), inputProjection(record, runtime), runtime.trace(),
-            ]);
-            const items: { time: string; value: object }[] = [];
-            for (const [index, context] of decision.contexts.entries()) {
-                const recordedAt = index === 0 ? decision.createdAt : context.recordedAt;
-                if (recordedAt) items.push({
-                    time: recordedAt,
-                    value: { kind: 'context', context: decisionContext(decision, context, scope), recordedAt },
-                });
-            }
-            for (const answer of episode.decisions) {
-                const input = inputs.find(item => item.decisionId === answer.id);
-                requireRule(input, 'blocked', 'decision input receipt unavailable');
-                const files = answer.files.map(fileId => {
-                    requireRule(uploads, 'blocked');
-                    return { fileId, name: uploads.bound(taskStorageScope, record.taskId, fileId).name };
-                });
-                const materials = [
-                    ...files.map(({ fileId }) => ({ kind: 'upload', uploadId: fileId })),
-                    ...(answer.references ?? []).map(source => ({ kind: 'reference', source })),
-                ];
-                items.push({ time: answer.at, value: {
-                    kind: 'answer',
-                    answer: { contextRevision: answer.contextRevision, text: answer.text || undefined,
-                        optionId: answer.optionId, corrects: answer.correctionOf, supplements: answer.supplements, intent: answer.intent,
-                        ...(materials.length ? { materials } : {}) },
-                    ...(files.length ? { files } : {}),
-                    receipt: { inputId: input.inputId, savedAt: input.savedAt, taskId: record.taskId,
-                        requestId: decision.id, decisionId: answer.id, actorId: answer.actorId ?? record.actor },
-                } });
-                items.push({ time: input.savedAt, value: { kind: 'input', input } });
-            }
-            for (const event of trace.events.filter(event => event.requestIds?.includes(decision.id))) {
-                items.push({ time: event.recordedAt, value: { kind: 'session_event', event } });
-            }
-            return { request: detail, ...paginate(items.sort((a, b) => a.time.localeCompare(b.time)).map(item => item.value), query) };
+            return withLocatedDecision(actorOf(request), decisionParams.parse(request.params).requestId, 'read', async ({ record, runtime, decision }) => {
+                const { app, ownerId } = runtime;
+                const [detail, scope, episode, inputs, trace] = await Promise.all([
+                    projectDecision(record, runtime, decision), runtime.decisionScope(decision.id),
+                    app.query.queryEpisode(ownerId, decision.id), inputProjection(record, runtime), runtime.trace(),
+                ]);
+                const items: { time: string; value: object }[] = [];
+                for (const [index, context] of decision.contexts.entries()) {
+                    const recordedAt = index === 0 ? decision.createdAt : context.recordedAt;
+                    if (recordedAt) items.push({
+                        time: recordedAt,
+                        value: { kind: 'context', context: decisionContext(decision, context, scope), recordedAt },
+                    });
+                }
+                for (const answer of episode.decisions) {
+                    const input = inputs.find(item => item.decisionId === answer.id);
+                    requireRule(input, 'blocked', 'decision input receipt unavailable');
+                    const files = answer.files.map(fileId => {
+                        requireRule(uploads, 'blocked');
+                        return { fileId, name: uploads.bound(taskStorageScope, record.taskId, fileId).name };
+                    });
+                    const materials = [
+                        ...files.map(({ fileId }) => ({ kind: 'upload', uploadId: fileId })),
+                        ...(answer.references ?? []).map(source => ({ kind: 'reference', source })),
+                    ];
+                    items.push({ time: answer.at, value: {
+                        kind: 'answer',
+                        answer: { contextRevision: answer.contextRevision, text: answer.text || undefined,
+                            optionId: answer.optionId, corrects: answer.correctionOf, supplements: answer.supplements, intent: answer.intent,
+                            ...(materials.length ? { materials } : {}) },
+                        ...(files.length ? { files } : {}),
+                        receipt: { inputId: input.inputId, savedAt: input.savedAt, taskId: record.taskId,
+                            requestId: decision.id, decisionId: answer.id, actorId: answer.actorId ?? record.actor },
+                    } });
+                    items.push({ time: input.savedAt, value: { kind: 'input', input } });
+                }
+                for (const event of trace.events.filter(event => event.requestIds?.includes(decision.id))) {
+                    items.push({ time: event.recordedAt, value: { kind: 'session_event', event } });
+                }
+                return { request: detail, ...paginate(items.sort((a, b) => a.time.localeCompare(b.time)).map(item => item.value), query) };
+            });
         });
         server.get('/api/v1/tasks/:taskId/decision-requests', async request => {
             const query = decisionList.parse(request.query);
             const record = access(actorOf(request), params.parse(request.params).taskId, 'read');
-            const { app, ownerId, executionId } = await dispatcher.runtime(record);
-            const execution = await app.query.queryExecution(ownerId, executionId);
-            const stopped = ['stopping', 'stopped'].includes(execution.phase);
-            const requests = (await app.query.queryRequests(ownerId, executionId))
-                .filter(item => (!query.status || item.status === query.status) && (!stopped || item.status === 'answered'));
-            return paginate(requests.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-                .map(item => summary(record, item)), query);
+            return dispatcher.withRuntime(record, async ({ app, ownerId, executionId }) => {
+                const execution = await app.query.queryExecution(ownerId, executionId);
+                const stopped = ['stopping', 'stopped'].includes(execution.phase);
+                const requests = (await app.query.queryRequests(ownerId, executionId))
+                    .filter(item => (!query.status || item.status === query.status) && (!stopped || item.status === 'answered'));
+                return paginate(requests.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+                    .map(item => summary(record, item)), query);
+            });
         });
         server.post('/api/v1/decision-requests/:requestId/user-decisions', async (request, reply) => {
             const { requestId } = decisionParams.parse(request.params);
@@ -462,19 +491,22 @@ export function createTaskServer(
             const { files, references } = splitMaterials(attachments);
             const idempotencyKey = key.parse(request.headers['idempotency-key']);
             const actor = actorOf(request);
-            const { record, runtime: { app, ownerId, executionId, submitDecision } } = await locate(actor, requestId, 'answer');
-            const commandKey = actor.grant
-                ? 'grant:' + createHash('sha256').update(JSON.stringify([actor.actor, idempotencyKey])).digest('hex')
-                : idempotencyKey;
-            const decision = await submitDecision(requestId, commandKey, {
-                ...payload, text: payload.text ?? '', files, actorId: actor.actor, ...(corrects ? { correctionOf: corrects } : {}),
-                ...(references.length ? { references } : {}),
-            }, uploader(actor));
-            const input = (await app.query.queryInputs(ownerId, executionId)).find(item => item.kind === 'user-decision' && item.sourceId === decision.id);
-            requireRule(input, 'blocked');
+            const result = await withLocatedDecision(actor, requestId, 'answer', async ({ record, runtime: { app, ownerId, executionId, submitDecision } }) => {
+                const commandKey = actor.grant
+                    ? 'grant:' + createHash('sha256').update(JSON.stringify([actor.actor, idempotencyKey])).digest('hex')
+                    : idempotencyKey;
+                const decision = await submitDecision(requestId, commandKey, {
+                    ...payload, text: payload.text ?? '', files, actorId: actor.actor, ...(corrects ? { correctionOf: corrects } : {}),
+                    ...(references.length ? { references } : {}),
+                }, uploader(actor));
+                const input = (await app.query.queryInputs(ownerId, executionId)).find(item => item.kind === 'user-decision' && item.sourceId === decision.id);
+                requireRule(input, 'blocked');
+                return { record, decision, input };
+            });
+            dispatcher.wake(result.record.taskId);
             return reply.code(201).send({
-                inputId: input.id, taskId: record.taskId, savedAt: decision.at, requestId,
-                decisionId: decision.id, actorId: decision.actorId ?? record.actor,
+                inputId: result.input.id, taskId: result.record.taskId, savedAt: result.decision.at, requestId,
+                decisionId: result.decision.id, actorId: result.decision.actorId ?? result.record.actor,
             });
         });
     }

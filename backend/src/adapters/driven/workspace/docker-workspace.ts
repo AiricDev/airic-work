@@ -124,13 +124,13 @@ export class DockerWorkspace implements Workspace {
         return response.status === 404;
     }
 
-    async readOutput(path: string) {
+    async readOutput(path: string, maxBytes = 10 * 1024 * 1024) {
         requireRule(!this.running, 'blocked');
         this.running = true;
         try {
             requireRule(await this.stopped(), 'blocked');
             const file = await filePath(join(this.directory, 'workspace', 'work'), path);
-            return await readRegular(file, 10 * 1024 * 1024);
+            return await readRegular(file, maxBytes);
         } catch {
             throw new Error('Workspace output is unavailable');
         } finally { this.running = false; }

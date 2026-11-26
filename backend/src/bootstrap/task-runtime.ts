@@ -106,7 +106,7 @@ export async function openTaskRuntime(
                 parameters: Type.Object({
                     connection: Type.String(),
                     path: Type.String(),
-                    size: Type.Integer({ minimum: 1, maximum: 10 * 1024 * 1024 }),
+                    size: Type.Integer({ minimum: 1, maximum: 64 * 1024 * 1024 }),
                     sha256: Type.String(),
                     uploadPath: Type.Optional(Type.String()),
                 }),
@@ -119,7 +119,7 @@ export async function openTaskRuntime(
                         sessionId: current.sessionId,
                         generation: current.generation,
                     }, connection, { path, size, sha256 },
-                    uploadPath === undefined ? undefined : await dockerWorkspace.readOutput(uploadPath));
+                    uploadPath === undefined ? undefined : await dockerWorkspace.readOutput(uploadPath, 64 * 1024 * 1024));
                     if (!bytes) return { output: [{ type: 'text', text: 'File uploaded. Use the original descriptor to commit it.' }] };
                     const inputId = 'transfer-' + path.split('/').at(-2);
                     active(await persistence.store.execution(execution.id), current.generation);

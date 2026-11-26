@@ -456,8 +456,8 @@ components:
       scheme: bearer
       description: |
         共享 Bearer 可访问实例中的所有 Task。业务后端可用 X-Airic-Actor-Id 传递已认证的操作者。
-        Task 范围内的读取、作答、凭据更新和通知使用 X-Airic-Task-Id 和 X-Airic-Task-Action，
-        对应操作为 read、answer、credential 或 notify。
+        Task 范围内的读取、控制、作答、凭据更新和通知使用 X-Airic-Task-Id 和 X-Airic-Task-Action，
+        对应操作为 read、control、answer、credential 或 notify。
         MCP 凭据通过 Task 的连接配置提供。
   parameters:
     TaskId:
@@ -667,7 +667,7 @@ components:
         phase: {const: queued, description: 创建时的状态。实时状态从 Task 详情读取。}
     TaskSummary:
       type: object
-      required: [taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount]
+      required: [taskId, createdAt, updatedAt, phase, stop, externalRefs, pendingRequestCount, connections]
       properties:
         taskId:
           $ref: '#/components/schemas/Id'
@@ -688,19 +688,31 @@ components:
           items:
             $ref: '#/components/schemas/ExternalRef'
         pendingRequestCount: {type: integer, minimum: 0}
+        pinnedOm:
+          $ref: '#/components/schemas/PinnedOm'
+        connections:
+          type: array
+          items:
+            type: object
+            required: [id, status]
+            properties:
+              id:
+                $ref: '#/components/schemas/Id'
+              status: {type: string, enum: [unchecked, available, unavailable, authorization_failed]}
+              issue:
+                description: 最近一次连接失败的脱敏说明。业务工具结果另行读取。
+                $ref: '#/components/schemas/Blocker'
     Task:
       allOf:
         - $ref: '#/components/schemas/TaskSummary'
         - type: object
-          required: [instruction, requestedOm, blockers, work, outputs, connections]
+          required: [instruction, requestedOm, blockers, work, outputs]
           properties:
             sessionId:
               $ref: '#/components/schemas/Id'
             instruction: {type: string}
             requestedOm:
               $ref: '#/components/schemas/OmSelection'
-            pinnedOm:
-              $ref: '#/components/schemas/PinnedOm'
             blockers:
               type: array
               items:
@@ -713,18 +725,6 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/OutputRef'
-            connections:
-              type: array
-              items:
-                type: object
-                required: [id, status]
-                properties:
-                  id:
-                    $ref: '#/components/schemas/Id'
-                  status: {type: string, enum: [unchecked, available, unavailable, authorization_failed]}
-                  issue:
-                    description: 最近一次连接失败的脱敏说明。业务工具结果另行读取。
-                    $ref: '#/components/schemas/Blocker'
     Blocker:
       type: object
       required: [code, message]

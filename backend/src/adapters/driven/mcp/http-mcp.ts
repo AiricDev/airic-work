@@ -86,7 +86,7 @@ export class HttpMcpGateway implements Mcp {
         requireRule(/^\/api\/v1\/asset-transfers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(transfer.path)
             && /^[0-9a-f]{64}$/.test(transfer.sha256)
             && Number.isSafeInteger(transfer.size) && transfer.size > 0
-            && transfer.size <= 10 * 1024 * 1024, 'invalid', 'Invalid file transfer descriptor');
+            && transfer.size <= 64 * 1024 * 1024, 'invalid', 'Invalid file transfer descriptor');
         const verified = (bytes: Buffer) => bytes.length === transfer.size
             && createHash('sha256').update(bytes).digest('hex') === transfer.sha256;
         if (upload) requireRule(verified(upload), 'invalid', 'File differs from the prepared transfer');
@@ -102,7 +102,7 @@ export class HttpMcpGateway implements Mcp {
             response = await this.fetcher(target, {
                 method: upload ? 'PUT' : 'GET', headers,
                 ...(upload ? { body: new Uint8Array(upload) } : {}),
-                redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(15000),
+                redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(60000),
             });
         } catch {
             throw new RuleError('blocked', 'File transfer connection unavailable');
