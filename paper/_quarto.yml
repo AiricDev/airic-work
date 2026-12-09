@@ -1,0 +1,17 @@
+project:
+  type: default
+  render:
+    - reflective-bootstrapping.qmd
+    - judgment-reuse.qmd
+    - attention-cycle.qmd
+
+format:
+  pdf:
+    keep-tex: true
+  html:
+    toc: true
+    toc-depth: 3
+
+execute:
+  echo: false
+  warning: false
