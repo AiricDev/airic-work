@@ -19,12 +19,12 @@ OME 是把**业务工作方法与专业判断沉淀、验证并演进为可运�
 
 通用流程与工具使用的能力是设计起点，具体瓶颈仍需从任务证据判断。工具选择也可能承载专业判断；上下文获取、工作恢复和工具合同也可能成为主要问题。不要将所有失误解释为缺少 Decision，或将知识组织方式的收益与新增知识、模型和工具的收益混淆。
 
-**从 Evaluation Decomposition 入手发现 Decision**：什么算可接受，什么情况应拒绝，怎样比较候选，何时应停止改进？Verifier 是理解和检验这些判断的视角，可以是判据、比较方法、诊断证据或专家复核；不预设所有 Judgment 都有二元答案或确定性校验器。
+**从 Evaluation Decomposition 切入，结合 DMN 拆解与增量提取**：对表面像“生产/撰写/调查”而非显式审批的工作，用 Verifier 视角做 Evaluation Decomposition（什么算可接受、何时拒绝、如何权衡、何时停止）把隐含判断热点转化为 Decision；再沿用 DMN 式自顶向下拆解与反向依赖分析搭出最小可运行种子，把长尾边界交由真实实践后的 Reflective Learning 持续补全。Verifier 是理解和检验判断的视角，可以是判据、比较方法、诊断证据或专家复核，不预设二元答案或确定性校验器。
 
 ## 核心组织原则
 
 1. **Decision 是判断知识的聚合中心。** 优先复用专业 Judgment、Acceptance / Evaluation Criteria、Context Dependencies、Precedents 和 Knowledge Gaps；沿用 Trigger / Applicability、Objective、Constraints、Judgment Basis / Method、Outcomes、Feedback 和 Validation 等现有结构承载。判断可涉及接受、选择、权衡、诊断、优先级、不确定性和升级，不要求 DDD aggregate，也不规定一个 Decision 对应一个任务或数据库对象。
-2. **Root OM 是常驻的工作体系入口。** 说明应用对接、工作类型、知识架构、路由、加载与公共约束；可以没有直接关联的 Decision。创建或实质重构时先形成最小整体地图，再选择代表性工作类型深入。按需设置工作类型/Workflow 子 OM，描述必要工作依赖与协作恢复；一个环节可使用多个 Decision，同一 Decision 可跨环节复用。Decision-centric 规定判断知识的聚合方式，不要求知识树每层都有 Decision。
+2. **OM 与 Decision 均按接口递归组合，不递归展开下层知识。** 任何含 `om.md` 的目录本身就是一个同构的 OM（Root、工作类型/Workflow、领域或子领域只是作用域不同，遵循同一套入口与路由契约）；既可作为聚焦任务的根入口独立运行，也可被上层 `om.md` 链接组合。纯资料目录不使用 `om.md`。Root 常驻，每层 `om.md` 只承担本层粒度可见的情境路由（判断点清单）、必要工作骨架与本层公共约束，不承载判断方法本身；下层内容按需加载。同理，父 Decision 拆解并依赖子 Decision 时，优先消费当前事项已有的有效 Outcome 而不加载子 Decision 知识，仅在结果缺失或失效时下钻。Decision-centric 规定判断知识的聚合方式，不要求知识树每层都有 Decision。
 3. **Subject Knowledge 提供判断素材。** 标准、专业概念和共享知识可独立维护、按版本引用；Decision 说明这些知识如何影响选择。当前事项事实与原始输入由业务系统或宿主按职责留存，OM 用引用关联。
 4. **上下文依赖需要说明判断作用。** 明确依赖影响什么区分、何时必需、充分性、权威和版本要求、获取路径，以及缺失、冲突和变化后的处理；不把资料清单当成完整契约。依赖可通过资料、人工观察或专业结论、已有业务记录取得；信息尚未数字化时，明确需要谁针对什么范围直接提供判断。
 5. **为反馈设计方法。** 在设计 Decision 时发现谁能评价、通过什么信号、何时取得反馈；为人准备简洁 Decision Brief，保留实际判断、理由、证据和适用范围。当前事项的决定权与知识的可推广性分别判断。
