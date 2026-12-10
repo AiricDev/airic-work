@@ -17,7 +17,7 @@ Airic Work is designed for **repeatable operational and judgment work** (such as
 
 ## Create an OM project
 
-Use the [OM project starter](docs/om-project.md) to create a local project with a Root OM, project instructions, and copies of the desktop OM Work and OME skills.
+Use the [OM project starter](docs/om-project.md) to create a local project with a Root OM, project instructions, and copies of the desktop OMW and OME skills.
 
 ## Current implementation
 

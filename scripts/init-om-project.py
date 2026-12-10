@@ -12,7 +12,7 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     template = repository / "templates" / "om-project"
     skills = repository / ".agents" / "skills"
-    skill_names = ["operating-model-work", "operating-model-design"]
+    skill_names = ["omw", "ome"]
     if (skills / "chatgpt-om-work" / "SKILL.md").is_file():
         skill_names.append("chatgpt-om-work")
 

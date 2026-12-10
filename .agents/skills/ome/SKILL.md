@@ -1,6 +1,6 @@
 ---
-name: operating-model-design
-description: "构造、评审和持续改进 Agent 的 Operating Model：从结果评价发现 Decision，提取专业判断、接受标准、上下文依赖与案例，并独立验证。也可按需开展实践反思；不用于仅执行既有业务任务或润色成果。"
+name: ome
+description: "Operating Model Engineering（OME）：构造、评审和持续改进 Agent 的 Operating Model：从结果评价发现 Decision，提取专业判断、接受标准、预期后果、上下文依赖与案例，并独立验证。也可按需开展实践反思；不用于仅执行既有业务任务或润色成果。"
 metadata:
   version: "0.6.0"
 ---
@@ -11,7 +11,9 @@ OME 是把**业务工作方法与专业判断沉淀、验证并演进为可运�
 
 ## 方法假设与使用边界
 
-**适用范围与不适用场景：** OME 服务于核心决策空间有界、可重复委派的运营与裁决型业务工作（如合规评估、特批、理赔、风险复核等），与按固定版本运行的 OM Worker、Decision Request 及 Decision Episodes 构成完整闭环。对于软件工程、产品与技术探索、深度研究等每次都在改写问题空间、需要围绕人实时交互共创的工作，不适用 OME。
+**适用范围与不适用场景：** OME 服务于核心决策空间有界、可重复委派的运营与裁决型业务工作（如合规评估、特批、理赔、风险复核等），与按固定版本运行的 OM Worker、Decision Request 及 Decision Episodes 构成完整闭环。对于软件工程、产品与技术探索、深度研究等每次都在改写问题空间、需要围绕人实时交互共创的工作，不适用 OME。两类工作常在同一组织的不同层级与同一业务的不同阶段并存；判定一项工作该纳入 OM 还是留在交互探索——以及收敛后何时外化、前提失效时何时回退探索——本身就是重要治理决策，需权衡对关键个人的单点依赖与过早固化的维护成本。
+
+**只沉淀非公有知识，不重复模型已具备的公有常识：** 基础模型会持续吸收通用世界知识、行业常识与例行执行做法，但无法吸收组织私有的业务运转逻辑、价值承诺与权责归属。OM 只承载让本组织区别于公有常识的非公有区分、本地约束、预期后果与授权边界；教材式通用知识和纯确定性校验不应写进 Decision Model。
 
 面向外部用户且局部漏洞可被批量利用时，先辨明哪些结论需要跨账号、订单或时间窗口的统计证据。例如退款资格可以逐单判断，放行则依赖专用风控系统和出款后台。将外部处置的提供方、适用对象、有效期或失效条件、复核及执行责任写进 OM。用两笔单案事实相同而风控处置不同的请求，检验资格结论能否保留、出款动作能否随处置改变。
 
@@ -23,9 +25,9 @@ OME 是把**业务工作方法与专业判断沉淀、验证并演进为可运�
 
 ## 核心组织原则
 
-1. **Decision 是判断知识的聚合中心。** 优先复用专业 Judgment、Acceptance / Evaluation Criteria、Context Dependencies、Precedents 和 Knowledge Gaps；沿用 Trigger / Applicability、Objective、Constraints、Judgment Basis / Method、Outcomes、Feedback 和 Validation 等现有结构承载。判断可涉及接受、选择、权衡、诊断、优先级、不确定性和升级，不要求 DDD aggregate，也不规定一个 Decision 对应一个任务或数据库对象。
+1. **Decision 是判断知识与业务推理模型的聚合中心。** 优先复用专业 Judgment、Acceptance / Evaluation Criteria、**各选择的预期后果与业务权衡**、Context Dependencies、Precedents 和 Knowledge Gaps；沿用 Trigger / Applicability、Objective、Constraints、Judgment Basis / Method、Outcomes、Feedback 和 Validation 等现有结构承载。完整上下文只是决策的一半：Decision 既通过 Context Dependencies 把关键事实与底层细节拉进现场，更要通过写清不同选择的预期效果与下游后果，把组织和业务的运转逻辑显性化，让高智力执行者“知其所以然”地按后果推演选择，而不是机械匹配 `if-then` 条件或陷入 Goodhart 式字面误用。判断可涉及接受、选择、权衡、诊断、优先级、不确定性和升级，不要求 DDD aggregate，也不规定一个 Decision 对应一个任务或数据库对象。
 2. **OM 与 Decision 均按接口递归组合，不递归展开下层知识。** 任何含 `om.md` 的目录本身就是一个同构的 OM（Root、工作类型/Workflow、领域或子领域只是作用域不同，遵循同一套入口与路由契约）；既可作为聚焦任务的根入口独立运行，也可被上层 `om.md` 链接组合。纯资料目录不使用 `om.md`。Root 常驻，每层 `om.md` 只承担本层粒度可见的情境路由（判断点清单）、必要工作骨架与本层公共约束，不承载判断方法本身；下层内容按需加载。同理，父 Decision 拆解并依赖子 Decision 时，优先消费当前事项已有的有效 Outcome 而不加载子 Decision 知识，仅在结果缺失或失效时下钻。Decision-centric 规定判断知识的聚合方式，不要求知识树每层都有 Decision。
-3. **Subject Knowledge 提供判断素材。** 标准、专业概念和共享知识可独立维护、按版本引用；Decision 说明这些知识如何影响选择。当前事项事实与原始输入由业务系统或宿主按职责留存，OM 用引用关联。
+3. **Subject Knowledge 提供非公有或受版本约束的判断素材。** 特定标准条款、内部口径和共享知识可独立维护、按版本引用；Decision 说明这些知识如何影响选择，不复制基础模型已掌握的通用教科书知识。当前事项事实与原始输入由业务系统或宿主按职责留存，OM 用引用关联。
 4. **上下文依赖需要说明判断作用。** 明确依赖影响什么区分、何时必需、充分性、权威和版本要求、获取路径，以及缺失、冲突和变化后的处理；不把资料清单当成完整契约。依赖可通过资料、人工观察或专业结论、已有业务记录取得；信息尚未数字化时，明确需要谁针对什么范围直接提供判断。
 5. **为反馈设计方法。** 在设计 Decision 时发现谁能评价、通过什么信号、何时取得反馈；为人准备简洁 Decision Brief，保留实际判断、理由、证据和适用范围。当前事项的决定权与知识的可推广性分别判断。
 6. **共享案例来源，Decision 拥有其案例解读。** 源事件/Decision Episode 保留实际情境、证据、判断、原有理由与结果；不同 Decision 可引用同一来源，分别说明判断用途、解释与迁移边界。已采用且用于运行时的简短解读可内联，较长内容放对应 Decision 的案例文件；确实跨 Decision 复用的解读可独立维护并注明引用目的。解读经反思、必要验证与现有采用机制成为 Precedent / Judgment Case，不把重建的解释写成当时理由，也不直接迁移历史结论。
